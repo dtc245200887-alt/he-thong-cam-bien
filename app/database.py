@@ -24,6 +24,21 @@ def initialize_database(database_path: Path) -> None:
             )
             """
         )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS readings (
+                reading_id TEXT PRIMARY KEY,
+                sensor_id TEXT NOT NULL,
+                sensor_name TEXT NOT NULL,
+                sensor_type TEXT NOT NULL,
+                unit TEXT NOT NULL,
+                measured_at TEXT NOT NULL,
+                value REAL NOT NULL,
+                alert_threshold REAL NOT NULL,
+                is_alert INTEGER NOT NULL CHECK (is_alert IN (0, 1))
+            )
+            """
+        )
 
 
 def register_sensor(
@@ -57,3 +72,39 @@ def find_sensor(database_path: Path, sensor_id: str) -> Optional[sqlite3.Row]:
             """,
             (sensor_id,),
         ).fetchone()
+
+
+def save_reading(
+    database_path: Path,
+    *,
+    reading_id: str,
+    sensor_id: str,
+    sensor_name: str,
+    sensor_type: str,
+    unit: str,
+    measured_at: str,
+    value: float,
+    alert_threshold: float,
+    is_alert: bool,
+) -> None:
+    with connect(database_path) as connection:
+        connection.execute(
+            """
+            INSERT INTO readings (
+                reading_id, sensor_id, sensor_name, sensor_type, unit,
+                measured_at, value, alert_threshold, is_alert
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(reading_id) DO NOTHING
+            """,
+            (
+                reading_id,
+                sensor_id,
+                sensor_name,
+                sensor_type,
+                unit,
+                measured_at,
+                value,
+                alert_threshold,
+                int(is_alert),
+            ),
+        )

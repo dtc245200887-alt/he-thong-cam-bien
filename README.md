@@ -1,14 +1,17 @@
 # Hệ thống giám sát cảm biến IoT
 
-Giai đoạn hiện tại triển khai ba chức năng đầu:
+Giai đoạn hiện tại triển khai bốn chức năng đầu:
 
 1. Đăng ký thông tin cảm biến.
 2. Nhận readings từ nhiều cảm biến giả lập.
 3. Đưa readings vào RabbitMQ để worker xử lý ở giai đoạn sau.
+4. Worker lưu readings vào SQLite và đánh dấu cảnh báo nếu giá trị vượt ngưỡng.
 
-Thông tin cảm biến được lưu trong SQLite. Reading được gửi vào queue bền vững
-`sensor.readings`; API chỉ trả thành công sau khi RabbitMQ xác nhận đã nhận tin.
-Nếu RabbitMQ không khả dụng, API trả `503` để client có thể gửi lại.
+Thông tin cảm biến và readings được lưu trong SQLite. Reading được gửi vào
+queue bền vững `sensor.readings`; API chỉ trả thành công sau khi RabbitMQ xác
+nhận đã nhận tin. Nếu RabbitMQ không khả dụng, API trả `503` để client có thể
+gửi lại. Worker chỉ xác nhận message sau khi lưu thành công; message lỗi dữ
+liệu sẽ bị từ chối, còn lỗi lưu trữ sẽ được đưa lại vào queue.
 
 ## Chạy hệ thống
 
@@ -34,7 +37,8 @@ trường `DATABASE_PATH`; địa chỉ broker và tên queue có thể cấu h�
 - `app/sensors.py`: API đăng ký cảm biến.
 - `app/readings.py`: API tiếp nhận readings và đóng gói message.
 - `app/rabbitmq.py`: gửi message vào RabbitMQ.
-- `app/database.py`: lưu và truy vấn thông tin cảm biến trong SQLite.
+- `app/worker.py`: đọc queue, kiểm tra ngưỡng và lưu readings.
+- `app/database.py`: lưu và truy vấn dữ liệu trong SQLite.
 - `app/main.py`: khởi tạo ứng dụng và kết nối các router.
 - `scripts/simulate_sensors.py`: mô phỏng nhiều cảm biến gửi dữ liệu.
 
@@ -72,8 +76,23 @@ trả `202` khi reading đã vào queue, `404` nếu cảm biến chưa đăng k
 không thể đưa reading vào queue.
 
 Mỗi message trong queue có `reading_id`, thông tin cảm biến, thời điểm đo, giá
-trị và ngưỡng cảnh báo. Worker, lưu readings và cảnh báo chưa nằm trong giai
-đoạn này.
+trị và ngưỡng cảnh báo.
+
+## Chạy worker xử lý dữ liệu
+
+Giữ API và RabbitMQ đang chạy, sau đó mở một terminal khác trong thư mục dự án:
+
+```powershell
+python -m app.worker
+```
+
+Worker lưu reading cùng ngưỡng đã áp dụng vào bảng `readings`. `is_alert` được
+đặt thành `1` khi `value > alert_threshold`; bằng ngưỡng thì chưa được tính là
+cảnh báo. Có thể kiểm tra kết quả trực tiếp trong SQLite:
+
+```powershell
+python -c "import sqlite3; c=sqlite3.connect('data/sensors.db'); print(c.execute('SELECT reading_id, sensor_id, measured_at, value, alert_threshold, is_alert FROM readings ORDER BY measured_at DESC LIMIT 10').fetchall())"
+```
 
 ## Chạy nhiều cảm biến giả lập
 
@@ -83,7 +102,8 @@ Sau khi API và RabbitMQ đã chạy:
 python scripts/simulate_sensors.py --count 3 --interval 2
 ```
 
-Script đăng ký ba cảm biến và gửi readings đồng thời. Dừng bằng `Ctrl+C`.
+Script đăng ký ba cảm biến và gửi readings đồng thời. Cần chạy worker riêng để
+đọc queue và lưu readings. Dừng script bằng `Ctrl+C`.
 
 ## Kiểm thử
 
