@@ -1,11 +1,12 @@
 # Hệ thống giám sát cảm biến IoT
 
-Giai đoạn hiện tại triển khai bốn chức năng đầu:
+Giai đoạn hiện tại triển khai năm chức năng đầu:
 
 1. Đăng ký thông tin cảm biến.
 2. Nhận readings từ nhiều cảm biến giả lập.
 3. Đưa readings vào RabbitMQ để worker xử lý ở giai đoạn sau.
 4. Worker lưu readings vào SQLite và đánh dấu cảnh báo nếu giá trị vượt ngưỡng.
+5. Worker phát sự kiện vào RabbitMQ khi reading vượt ngưỡng.
 
 Thông tin cảm biến và readings được lưu trong SQLite. Reading được gửi vào
 queue bền vững `sensor.readings`; API chỉ trả thành công sau khi RabbitMQ xác
@@ -30,13 +31,14 @@ Mở tài liệu API tại <http://localhost:8000/docs>. RabbitMQ Management UI 
 
 Mặc định SQLite được tạo tại `data/sensors.db`. Có thể cấu hình qua biến môi
 trường `DATABASE_PATH`; địa chỉ broker và tên queue có thể cấu hình bằng
-`RABBITMQ_URL` và `RABBITMQ_QUEUE`.
+`RABBITMQ_URL`, `RABBITMQ_QUEUE` và `RABBITMQ_ALERT_QUEUE`.
 
 ## Cấu trúc mã nguồn
 
 - `app/sensors.py`: API đăng ký cảm biến.
 - `app/readings.py`: API tiếp nhận readings và đóng gói message.
 - `app/rabbitmq.py`: gửi message vào RabbitMQ.
+- `app/events.py`: tạo và phát sự kiện vượt ngưỡng.
 - `app/worker.py`: đọc queue, kiểm tra ngưỡng và lưu readings.
 - `app/database.py`: lưu và truy vấn dữ liệu trong SQLite.
 - `app/main.py`: khởi tạo ứng dụng và kết nối các router.
@@ -88,7 +90,16 @@ python -m app.worker
 
 Worker lưu reading cùng ngưỡng đã áp dụng vào bảng `readings`. `is_alert` được
 đặt thành `1` khi `value > alert_threshold`; bằng ngưỡng thì chưa được tính là
-cảnh báo. Có thể kiểm tra kết quả trực tiếp trong SQLite:
+cảnh báo. Khi vượt ngưỡng, worker đồng thời phát event JSON có `event_type`
+`sensor.threshold_exceeded` vào queue bền vững `sensor.alerts` (có thể đổi tên
+bằng `RABBITMQ_ALERT_QUEUE`). `event_id` dùng `reading_id` để consumer phía sau
+có thể nhận diện event được gửi lại khi worker retry. Event được xác nhận trước
+khi worker ACK reading gốc.
+
+Queue sự kiện mới là đầu ra cho chức năng 5; gửi realtime tới dashboard/client
+chưa nằm trong phần này. Có thể xem event trong RabbitMQ Management UI sau khi
+chạy worker và gửi reading vượt ngưỡng. Có thể kiểm tra readings đã lưu trực
+tiếp trong SQLite:
 
 ```powershell
 python -c "import sqlite3; c=sqlite3.connect('data/sensors.db'); print(c.execute('SELECT reading_id, sensor_id, measured_at, value, alert_threshold, is_alert FROM readings ORDER BY measured_at DESC LIMIT 10').fetchall())"
