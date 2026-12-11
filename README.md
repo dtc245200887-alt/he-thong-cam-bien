@@ -1,12 +1,13 @@
 # Hệ thống giám sát cảm biến IoT
 
-Giai đoạn hiện tại triển khai năm chức năng đầu:
+Giai đoạn hiện tại triển khai đầy đủ sáu chức năng:
 
 1. Đăng ký thông tin cảm biến.
 2. Nhận readings từ nhiều cảm biến giả lập.
 3. Đưa readings vào RabbitMQ để worker xử lý ở giai đoạn sau.
 4. Worker lưu readings vào SQLite và đánh dấu cảnh báo nếu giá trị vượt ngưỡng.
 5. Worker phát sự kiện vào RabbitMQ khi reading vượt ngưỡng.
+6. Cung cấp dữ liệu giám sát và cảnh báo realtime cho dashboard/client.
 
 Thông tin cảm biến và readings được lưu trong SQLite. Reading được gửi vào
 queue bền vững `sensor.readings`; API chỉ trả thành công sau khi RabbitMQ xác
@@ -79,6 +80,22 @@ không thể đưa reading vào queue.
 
 Mỗi message trong queue có `reading_id`, thông tin cảm biến, thời điểm đo, giá
 trị và ngưỡng cảnh báo.
+
+## API giám sát và dashboard
+
+Các endpoint đọc dữ liệu tối thiểu cho dashboard:
+
+- `GET /sensors`: danh sách cảm biến đã đăng ký.
+- `GET /readings`: các reading gần nhất.
+- `GET /sensors/{sensor_id}/readings`: lịch sử reading của một cảm biến.
+- `GET /sensors/{sensor_id}/readings/latest`: reading mới nhất của cảm biến.
+- `GET /dashboard`: trang dashboard mẫu nhận cảnh báo realtime.
+- `GET /alerts/stream`: Server-Sent Events (SSE) cho cảnh báo.
+- `WebSocket /ws/alerts`: kênh realtime cho dashboard/client.
+
+Endpoint danh sách reading hỗ trợ `limit` và `offset`. Notification service
+đọc queue `sensor.alerts`, chuyển từng sự kiện sang SSE và WebSocket; có thể
+tắt bằng biến môi trường `NOTIFICATION_SERVICE=false`.
 
 ## Chạy worker xử lý dữ liệu
 

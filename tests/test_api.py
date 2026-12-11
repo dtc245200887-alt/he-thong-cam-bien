@@ -92,3 +92,49 @@ def test_reading_includes_sensor_threshold_and_utc_timestamp(tmp_path):
     assert sent_messages[0]["measured_at"] == datetime(
         2026, 1, 1, 20, 4, 5, tzinfo=timezone.utc
     ).isoformat()
+
+
+def test_dashboard_reading_history_endpoints(tmp_path):
+    import sqlite3
+
+    database_path = tmp_path / "sensors.db"
+    app = create_app(database_path, lambda message: None)
+    with TestClient(app) as client:
+        sensor = register_sensor(client)
+        with sqlite3.connect(database_path) as connection:
+            connection.execute(
+                """
+                INSERT INTO readings (
+                    reading_id, sensor_id, sensor_name, sensor_type, unit,
+                    measured_at, value, alert_threshold, is_alert
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "reading-1",
+                    sensor["sensor_id"],
+                    sensor["name"],
+                    sensor["sensor_type"],
+                    sensor["unit"],
+                    "2026-01-01T10:00:00+00:00",
+                    31.5,
+                    30,
+                    1,
+                ),
+            )
+
+        sensors_response = client.get("/sensors")
+        latest_response = client.get(
+            "/sensors/{}/readings/latest".format(sensor["sensor_id"])
+        )
+        history_response = client.get(
+            "/sensors/{}/readings".format(sensor["sensor_id"])
+        )
+        dashboard_response = client.get("/dashboard")
+
+    assert sensors_response.status_code == 200
+    assert latest_response.status_code == 200
+    assert latest_response.json()["reading_id"] == "reading-1"
+    assert latest_response.json()["is_alert"] is True
+    assert history_response.status_code == 200
+    assert len(history_response.json()) == 1
+    assert dashboard_response.status_code == 200

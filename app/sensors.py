@@ -7,7 +7,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
-from app.database import register_sensor
+from app.database import list_sensors, register_sensor
 
 
 class SensorRegistration(BaseModel):
@@ -53,5 +53,26 @@ def create_sensor_router(database_path: Path) -> APIRouter:
             "sensor_id": sensor_id,
             "created_at": created_at,
         }
+
+    @router.get("/sensors", response_model=list[SensorResponse])
+    def get_sensors() -> list[Dict[str, object]]:
+        try:
+            rows = list_sensors(database_path)
+        except sqlite3.Error as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Could not list sensors",
+            ) from exc
+        return [
+            {
+                "sensor_id": row["sensor_id"],
+                "name": row["name"],
+                "sensor_type": row["sensor_type"],
+                "unit": row["unit"],
+                "alert_threshold": row["alert_threshold"],
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]
 
     return router

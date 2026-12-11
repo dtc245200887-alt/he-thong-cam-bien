@@ -1,6 +1,6 @@
 import sqlite3
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 
 def connect(database_path: Path) -> sqlite3.Connection:
@@ -108,3 +108,69 @@ def save_reading(
                 int(is_alert),
             ),
         )
+
+
+def list_sensors(database_path: Path) -> List[sqlite3.Row]:
+    with connect(database_path) as connection:
+        return connection.execute(
+            """
+            SELECT sensor_id, name, sensor_type, unit, alert_threshold, created_at
+            FROM sensors
+            ORDER BY created_at ASC
+            """
+        ).fetchall()
+
+
+def list_readings(
+    database_path: Path,
+    sensor_id: Optional[str] = None,
+    *,
+    limit: int = 100,
+    offset: int = 0,
+) -> List[sqlite3.Row]:
+    if limit < 1:
+        limit = 1
+    if offset < 0:
+        offset = 0
+
+    with connect(database_path) as connection:
+        if sensor_id is None:
+            return connection.execute(
+                """
+                SELECT reading_id, sensor_id, sensor_name, sensor_type, unit,
+                       measured_at, value, alert_threshold, is_alert
+                FROM readings
+                ORDER BY measured_at DESC
+                LIMIT ? OFFSET ?
+                """,
+                (limit, offset),
+            ).fetchall()
+        return connection.execute(
+            """
+            SELECT reading_id, sensor_id, sensor_name, sensor_type, unit,
+                   measured_at, value, alert_threshold, is_alert
+            FROM readings
+            WHERE sensor_id = ?
+            ORDER BY measured_at DESC
+            LIMIT ? OFFSET ?
+            """,
+            (sensor_id, limit, offset),
+        ).fetchall()
+
+
+def get_latest_reading(
+    database_path: Path,
+    sensor_id: str,
+) -> Optional[sqlite3.Row]:
+    with connect(database_path) as connection:
+        return connection.execute(
+            """
+            SELECT reading_id, sensor_id, sensor_name, sensor_type, unit,
+                   measured_at, value, alert_threshold, is_alert
+            FROM readings
+            WHERE sensor_id = ?
+            ORDER BY measured_at DESC
+            LIMIT 1
+            """,
+            (sensor_id,),
+        ).fetchone()
