@@ -1,140 +1,137 @@
 # Hệ thống giám sát cảm biến IoT
 
-Giai đoạn hiện tại triển khai đầy đủ sáu chức năng:
+Hệ thống dùng C#/.NET 10, ASP.NET Core Minimal API, PostgreSQL và RabbitMQ.
+Các thành phần chạy độc lập trong Docker Compose:
 
-1. Đăng ký thông tin cảm biến.
-2. Nhận readings từ nhiều cảm biến giả lập.
-3. Đưa readings vào RabbitMQ để worker xử lý ở giai đoạn sau.
-4. Worker lưu readings vào SQLite và đánh dấu cảnh báo nếu giá trị vượt ngưỡng.
-5. Worker phát sự kiện vào RabbitMQ khi reading vượt ngưỡng.
-6. Cung cấp dữ liệu giám sát và cảnh báo realtime cho dashboard/client.
-
-Thông tin cảm biến và readings được lưu trong SQLite. Reading được gửi vào
-queue bền vững `sensor.readings`; API chỉ trả thành công sau khi RabbitMQ xác
-nhận đã nhận tin. Nếu RabbitMQ không khả dụng, API trả `503` để client có thể
-gửi lại. Worker chỉ xác nhận message sau khi lưu thành công; message lỗi dữ
-liệu sẽ bị từ chối, còn lỗi lưu trữ sẽ được đưa lại vào queue.
-
-## Chạy hệ thống
-
-Cần Python 3.10+ và Docker Compose.
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-docker compose up -d rabbitmq
-uvicorn app.main:app --reload
+```mermaid
+flowchart LR
+    Clients[Sensor clients] --> API[Sensor API]
+    API -->|sensor.readings| MQ[(RabbitMQ)]
+    MQ --> Worker[Monitor worker]
+    Worker --> DB[(PostgreSQL)]
+    Worker -->|sensor.alerts| MQ
+    MQ --> Notify[Notification service]
+    Notify -->|SSE| Dashboard[Web dashboard]
+    API --> DB
+    Dashboard -->|REST| API
 ```
 
-Mở tài liệu API tại <http://localhost:8000/docs>. RabbitMQ Management UI ở
-<http://localhost:15672> (`guest` / `guest`).
+## Chức năng
 
-Mặc định SQLite được tạo tại `data/sensors.db`. Có thể cấu hình qua biến môi
-trường `DATABASE_PATH`; địa chỉ broker và tên queue có thể cấu hình bằng
-`RABBITMQ_URL`, `RABBITMQ_QUEUE` và `RABBITMQ_ALERT_QUEUE`.
+1. Đăng ký cảm biến.
+2. Nhận readings từ nhiều client/cảm biến.
+3. Đưa readings vào RabbitMQ để xử lý bất đồng bộ.
+4. Worker kiểm tra ngưỡng và lưu readings vào PostgreSQL.
+5. Phát sự kiện khi giá trị vượt ngưỡng.
+6. Gửi cảnh báo realtime tới dashboard/client và tra cứu dữ liệu mới nhất/lịch sử.
 
-## Cấu trúc mã nguồn
+Reading được xác nhận bởi RabbitMQ publisher confirms trước khi API trả `202`.
+Worker chỉ ACK reading sau khi lưu thành công và phát alert (nếu cần); lỗi lưu
+hoặc phát alert sẽ requeue message. Worker và Notification Service thử kết nối
+lại khi RabbitMQ bị gián đoạn.
 
-- `app/sensors.py`: API đăng ký cảm biến.
-- `app/readings.py`: API tiếp nhận readings và đóng gói message.
-- `app/rabbitmq.py`: gửi message vào RabbitMQ.
-- `app/events.py`: tạo và phát sự kiện vượt ngưỡng.
-- `app/worker.py`: đọc queue, kiểm tra ngưỡng và lưu readings.
-- `app/database.py`: lưu và truy vấn dữ liệu trong SQLite.
-- `app/main.py`: khởi tạo ứng dụng và kết nối các router.
-- `scripts/simulate_sensors.py`: mô phỏng nhiều cảm biến gửi dữ liệu.
+## Chạy toàn hệ thống bằng Docker Compose
 
-## API hiện có
+Cần Docker Desktop đang chạy:
 
-### Đăng ký cảm biến
+```powershell
+docker compose up --build -d
+docker compose ps
+```
 
-`POST /sensors`
+- Dashboard: <http://localhost:8082>
+- REST API: <http://localhost:8000>
+- API health: <http://localhost:8000/health>
+- RabbitMQ Management: <http://localhost:15672> (`sensor` / `sensor`)
+- PostgreSQL: `localhost:5432` (database `sensors`, user/password `sensor`)
+
+Các thông tin đăng nhập mặc định chỉ dành cho phát triển local. Không dùng
+chúng trong môi trường triển khai thật.
+
+Dừng các container nhưng giữ dữ liệu PostgreSQL:
+
+```powershell
+docker compose down
+```
+
+Xóa cả dữ liệu PostgreSQL local:
+
+```powershell
+docker compose down -v
+```
+
+## Chạy API trực tiếp bằng .NET
+
+Cần .NET 10 SDK, PostgreSQL và RabbitMQ đang chạy. Tạo database và cung cấp
+connection string qua biến môi trường:
+
+```powershell
+$env:ConnectionStrings__Postgres = "Host=localhost;Port=5432;Database=sensors;Username=sensor;Password=sensor"
+$env:RabbitMq__Url = "amqp://sensor:sensor@localhost:5672/%2F"
+dotnet run --project src/Sensor.Api
+```
+
+Worker và notification service cũng có thể chạy độc lập bằng `dotnet run
+--project src/Sensor.Worker` và `dotnet run --project src/Sensor.Notifications`.
+Mặc định khi chạy trực tiếp, RabbitMQ dùng tài khoản `guest` nếu không đặt
+`RabbitMq__Url`.
+
+## API
+
+| Method | Endpoint | Mô tả |
+|---|---|---|
+| `POST` | `/sensors` | Đăng ký cảm biến |
+| `GET` | `/sensors` | Liệt kê cảm biến |
+| `POST` | `/sensors/{sensorId}/readings` | Gửi reading; trả `202` khi đã vào queue |
+| `GET` | `/readings?from=...&to=...&limit=100&offset=0` | Lịch sử theo khoảng thời gian |
+| `GET` | `/sensors/{sensorId}/readings?from=...&to=...&limit=100&offset=0` | Lịch sử theo cảm biến/khoảng thời gian |
+| `GET` | `/sensors/{sensorId}/readings/latest` | Reading mới nhất |
+| `GET` | `/alerts/stream` | SSE cảnh báo realtime |
+
+Đăng ký cảm biến:
 
 ```json
 {
   "name": "Room temperature",
-  "sensor_type": "temperature",
+  "sensorType": "temperature",
   "unit": "C",
-  "alert_threshold": 30
+  "alertThreshold": 30
 }
 ```
 
-Response `201` trả về thông tin cảm biến cùng `sensor_id` để client dùng khi gửi
-reading.
-
-### Gửi reading
-
-`POST /sensors/{sensor_id}/readings`
+Gửi reading:
 
 ```json
 {
-  "value": 27.1,
-  "measured_at": "2026-11-21T00:10:00+07:00"
+  "value": 31.2,
+  "measuredAt": "2026-12-19T02:10:00Z"
 }
 ```
 
-`measured_at` có thể bỏ qua; khi đó thời gian nhận trên server được dùng. API
-trả `202` khi reading đã vào queue, `404` nếu cảm biến chưa đăng ký và `503` nếu
-không thể đưa reading vào queue.
+Nếu bỏ `measuredAt`, server dùng thời gian UTC hiện tại. Cảnh báo phát ra khi
+`value > alertThreshold`; giá trị bằng ngưỡng chưa được xem là cảnh báo.
 
-Mỗi message trong queue có `reading_id`, thông tin cảm biến, thời điểm đo, giá
-trị và ngưỡng cảnh báo.
+## Cấu trúc dự án
 
-## API giám sát và dashboard
+- `src/Sensor.Api`: Minimal API, PostgreSQL store và publisher.
+- `src/Sensor.Worker`: consumer queue readings, xử lý ngưỡng và lưu dữ liệu.
+- `src/Sensor.Notifications`: consumer queue alerts, SSE và web dashboard.
+- `src/Sensor.Contracts`: message/DTO dùng chung giữa các service.
+- `src/Sensor.Simulator`: .NET console client mô phỏng nhiều cảm biến.
+- Mỗi service có Dockerfile riêng; `docker-compose.yml` dựng toàn bộ stack.
 
-Các endpoint đọc dữ liệu tối thiểu cho dashboard:
-
-- `GET /sensors`: danh sách cảm biến đã đăng ký.
-- `GET /readings`: các reading gần nhất.
-- `GET /sensors/{sensor_id}/readings`: lịch sử reading của một cảm biến.
-- `GET /sensors/{sensor_id}/readings/latest`: reading mới nhất của cảm biến.
-- `GET /dashboard`: trang dashboard mẫu nhận cảnh báo realtime.
-- `GET /alerts/stream`: Server-Sent Events (SSE) cho cảnh báo.
-- `WebSocket /ws/alerts`: kênh realtime cho dashboard/client.
-
-Endpoint danh sách reading hỗ trợ `limit` và `offset`. Notification service
-đọc queue `sensor.alerts`, chuyển từng sự kiện sang SSE và WebSocket; có thể
-tắt bằng biến môi trường `NOTIFICATION_SERVICE=false`.
-
-## Chạy worker xử lý dữ liệu
-
-Giữ API và RabbitMQ đang chạy, sau đó mở một terminal khác trong thư mục dự án:
+## Build và kiểm thử
 
 ```powershell
-python -m app.worker
+dotnet build SensorMonitoring.sln
+dotnet test SensorMonitoring.sln
 ```
 
-Worker lưu reading cùng ngưỡng đã áp dụng vào bảng `readings`. `is_alert` được
-đặt thành `1` khi `value > alert_threshold`; bằng ngưỡng thì chưa được tính là
-cảnh báo. Khi vượt ngưỡng, worker đồng thời phát event JSON có `event_type`
-`sensor.threshold_exceeded` vào queue bền vững `sensor.alerts` (có thể đổi tên
-bằng `RABBITMQ_ALERT_QUEUE`). `event_id` dùng `reading_id` để consumer phía sau
-có thể nhận diện event được gửi lại khi worker retry. Event được xác nhận trước
-khi worker ACK reading gốc.
-
-Queue sự kiện mới là đầu ra cho chức năng 5; gửi realtime tới dashboard/client
-chưa nằm trong phần này. Có thể xem event trong RabbitMQ Management UI sau khi
-chạy worker và gửi reading vượt ngưỡng. Có thể kiểm tra readings đã lưu trực
-tiếp trong SQLite:
+Để chạy nhiều sensor client giả lập (sau khi Docker Compose đã chạy):
 
 ```powershell
-python -c "import sqlite3; c=sqlite3.connect('data/sensors.db'); print(c.execute('SELECT reading_id, sensor_id, measured_at, value, alert_threshold, is_alert FROM readings ORDER BY measured_at DESC LIMIT 10').fetchall())"
+dotnet run --project src/Sensor.Simulator -- 3 2 http://localhost:8000
 ```
 
-## Chạy nhiều cảm biến giả lập
-
-Sau khi API và RabbitMQ đã chạy:
-
-```powershell
-python scripts/simulate_sensors.py --count 3 --interval 2
-```
-
-Script đăng ký ba cảm biến và gửi readings đồng thời. Cần chạy worker riêng để
-đọc queue và lưu readings. Dừng script bằng `Ctrl+C`.
-
-## Kiểm thử
-
-```powershell
-pytest
-```
+Tham số lần lượt là số cảm biến, chu kỳ gửi theo giây và URL API. Dừng bằng
+`Ctrl+C`.

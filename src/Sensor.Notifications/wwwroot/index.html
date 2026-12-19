@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IoT Sensor Dashboard</title>
+  <style>
+    body { font: 16px system-ui, sans-serif; margin: 2rem auto; max-width: 1000px; padding: 0 1rem; color: #17212b; }
+    h1, h2 { color: #14532d; }
+    .status { padding: .5rem .75rem; background: #ecfdf5; border-radius: .4rem; display: inline-block; }
+    table { border-collapse: collapse; width: 100%; margin: 1rem 0 2rem; }
+    th, td { border-bottom: 1px solid #d5dde5; padding: .65rem; text-align: left; }
+    th { background: #f1f5f9; }
+    .alert { border-left: 4px solid #dc2626; background: #fff7f7; margin: .5rem 0; padding: .7rem; }
+    .muted { color: #64748b; }
+  </style>
+</head>
+<body>
+  <h1>Giám sát cảm biến IoT</h1>
+  <p id="connection" class="status">Đang kết nối luồng cảnh báo...</p>
+
+  <h2>Cảm biến và dữ liệu mới nhất</h2>
+  <table>
+    <thead><tr><th>Tên</th><th>Loại</th><th>Giá trị mới nhất</th><th>Ngưỡng</th><th>Thời điểm</th><th>Trạng thái</th></tr></thead>
+    <tbody id="sensors"><tr><td colspan="6" class="muted">Đang tải...</td></tr></tbody>
+  </table>
+
+  <h2>Cảnh báo realtime</h2>
+  <div id="alerts"><p class="muted">Chưa có cảnh báo trong phiên này.</p></div>
+
+  <script>
+    const apiBase = 'http://localhost:8000';
+    const sensorTable = document.getElementById('sensors');
+    const alertList = document.getElementById('alerts');
+    const connectionStatus = document.getElementById('connection');
+
+    async function loadSensors() {
+      try {
+        const response = await fetch(`${apiBase}/sensors`);
+        if (!response.ok) throw new Error(`API trả về ${response.status}`);
+        const sensors = await response.json();
+        sensorTable.replaceChildren();
+
+        for (const sensor of sensors) {
+          const row = document.createElement('tr');
+          const latestResponse = await fetch(
+            `${apiBase}/sensors/${encodeURIComponent(sensor.sensorId)}/readings/latest`
+          );
+          if (!latestResponse.ok && latestResponse.status !== 404) {
+            throw new Error(`Không tải được reading: ${latestResponse.status}`);
+          }
+          const latest = latestResponse.ok ? await latestResponse.json() : null;
+          const values = [
+            sensor.name,
+            sensor.sensorType,
+            latest ? `${latest.value} ${latest.unit}` : 'Chưa có dữ liệu',
+            `${sensor.alertThreshold} ${sensor.unit}`,
+            latest ? new Date(latest.measuredAt).toLocaleString() : '-',
+            latest ? (latest.isAlert ? 'Cảnh báo' : 'Bình thường') : '-'
+          ];
+          for (const value of values) {
+            const cell = document.createElement('td');
+            cell.textContent = value;
+            row.appendChild(cell);
+          }
+          sensorTable.appendChild(row);
+        }
+        if (sensors.length === 0) {
+          sensorTable.innerHTML = '<tr><td colspan="6">Chưa đăng ký cảm biến.</td></tr>';
+        }
+      } catch (error) {
+        sensorTable.innerHTML = '';
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.colSpan = 6;
+        cell.textContent = `Không tải được dữ liệu: ${error.message}`;
+        row.appendChild(cell);
+        sensorTable.appendChild(row);
+      }
+    }
+
+    const events = new EventSource('/alerts/stream');
+    events.onopen = () => { connectionStatus.textContent = 'Đang nhận cảnh báo realtime'; };
+    events.onerror = () => { connectionStatus.textContent = 'Mất kết nối, đang thử kết nối lại...'; };
+    events.onmessage = (message) => {
+      const alert = JSON.parse(message.data);
+      const item = document.createElement('div');
+      item.className = 'alert';
+      item.textContent = `${alert.sensorName}: ${alert.value} ${alert.unit}; ngưỡng ${alert.alertThreshold}; ${new Date(alert.measuredAt).toLocaleString()}`;
+      if (alertList.querySelector('.muted')) alertList.replaceChildren();
+      alertList.prepend(item);
+      loadSensors();
+    };
+
+    loadSensors();
+    window.setInterval(loadSensors, 10000);
+  </script>
+</body>
+</html>
